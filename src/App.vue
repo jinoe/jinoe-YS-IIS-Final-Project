@@ -1,169 +1,193 @@
 <template>
   <div class="app">
-    <!-- Map -->
+    <!-- 지도 영역 -->
     <div class="map-area">
       <MapView
         ref="map"
         :rider="rider"
-        :orders="pendingOrders"
+        :orders="mapOrders"
         :activeOrder="activeOrder"
-        :recommendedId="recommendation ? recommendation.recommendedId : null"
+        :recommendedId="null"
         :riderStatus="riderStatus"
         :activeLeg1="activeLeg1"
         :activeLeg2="activeLeg2"
-        :previewLeg1="previewLeg1"
-        :previewLeg2="previewLeg2"
-        :previewOrder="previewOrder"
+        :previewLeg1="null"
+        :previewLeg2="null"
+        :previewOrder="null"
+        :initialCenter="[scenario.startLat, scenario.startLng]"
+        :sequencePath="sequencePath"
       />
       <div class="status-chip" :class="statusClass">{{ statusLabel }}</div>
       <div class="speed-control">
         <span class="speed-label">속도</span>
-        <select v-model.number="speed" :disabled="!!activeOrder">
+        <select v-model.number="speed" :disabled="simPhase === 'running'">
           <option :value="10">10×</option>
           <option :value="20">20×</option>
           <option :value="30">30×</option>
           <option :value="60">60×</option>
         </select>
       </div>
-      <button class="btn-reset-view" @click="$refs.map.resetView()" title="현재 경로 보기">⊙</button>
+      <button class="btn-reset-view" @click="$refs.map.resetView()" title="전체 경로 보기">⊙</button>
       <div class="map-stats">
-        <StatsBar :stats="stats" :elapsedSecs="elapsedSecs" />
+        <StatsBar :stats="stats" :elapsedMins="totalMins" />
       </div>
     </div>
 
-    <!-- Sidebar -->
+    <!-- 사이드바 -->
     <aside class="sidebar">
-      <div class="sidebar-top">
-        <button :class="['btn-run', started ? 'stop' : 'start']" @click="toggleSimulation">
-          {{ started ? '운행 종료' : '운행 시작' }}
+
+      <!-- 시나리오 선택 -->
+      <div class="sidebar-section">
+        <div class="section-title">시나리오</div>
+        <select class="scenario-select" v-model="scenarioKey" :disabled="simPhase === 'running'" @change="onScenarioChange">
+          <option v-for="k in scenarioKeys" :key="k" :value="k">{{ SCENARIOS[k].label }} ({{ SCENARIOS[k].region }})</option>
+        </select>
+      </div>
+
+      <!-- 알고리즘 비교 표 -->
+      <div class="sidebar-section" v-if="algoResults">
+        <div class="section-title">알고리즘 비교</div>
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th class="col-label"></th>
+              <th v-for="(ak, i) in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected', bestAlgo === ak && 'best']"
+                  @click="selectedAlgo = ak; resetSim()">
+                {{ algoLabels[i] }}
+                <span v-if="bestAlgo === ak" class="best-badge">최고</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="row-label">순서</td>
+              <td v-for="ak in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected']">
+                {{ algoResults[ak].sequence.join('→') }}
+              </td>
+            </tr>
+            <tr>
+              <td class="row-label">총시간(분)</td>
+              <td v-for="ak in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected']">
+                {{ algoResults[ak].time.toFixed(1) }}
+              </td>
+            </tr>
+            <tr>
+              <td class="row-label">지연(분)</td>
+              <td v-for="ak in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected', algoResults[ak].delay > 0 && 'delay-warn']">
+                {{ algoResults[ak].delay.toFixed(1) }}
+              </td>
+            </tr>
+            <tr>
+              <td class="row-label">순수익(원)</td>
+              <td v-for="ak in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected', algoResults[ak].net < 0 && 'negative']">
+                {{ algoResults[ak].net.toLocaleString() }}
+              </td>
+            </tr>
+            <tr class="row-eff">
+              <td class="row-label">효율(원/분)</td>
+              <td v-for="ak in algoKeys" :key="ak"
+                  :class="['col-algo', selectedAlgo === ak && 'selected', bestAlgo === ak && 'best-eff']">
+                {{ Math.round(algoResults[ak].eff) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="compare-hint">열을 클릭하면 해당 알고리즘으로 시뮬레이션합니다</p>
+      </div>
+
+      <!-- 시뮬레이션 제어 -->
+      <div class="sidebar-section">
+        <div class="sim-header">
+          <span class="section-title">시뮬레이션</span>
+          <span class="algo-tag">{{ algoLabels[algoKeys.indexOf(selectedAlgo)] }}</span>
+        </div>
+        <button
+          :class="['btn-run', simPhase === 'running' ? 'stop' : 'start']"
+          @click="simPhase === 'running' ? resetSim() : startSim()"
+          :disabled="!algoResults"
+        >
+          {{ simPhase === 'running' ? '중단' : simPhase === 'done' ? '다시 시작' : '시뮬레이션 시작' }}
         </button>
       </div>
 
-      <div class="sidebar-section">
-        <ModeToggle v-model="mode" />
-      </div>
-
-      <div v-if="mode === 'algo'" class="sidebar-section">
-        <AlgoPanel v-model="algorithm" />
-      </div>
-
-      <div class="sidebar-section orders-section">
-        <div class="section-title">
-          대기 주문
-          <span class="order-count">{{ availableOrders.length }}건</span>
-        </div>
-
-        <div v-if="!started" class="empty-state">
-          <p>운행 시작을 누르면<br>주문이 들어옵니다</p>
-        </div>
-
-        <div v-else-if="pendingOrders.length === 0 && phase === 'idle'" class="loading-state">
-          <div class="spinner"></div>
-          <span>주문 받는 중...</span>
-        </div>
-
-        <!-- 현재 배달 중 -->
-        <div v-if="activeOrder" class="active-notice">
-          <div class="active-label">배달 중</div>
+      <!-- 배달 현황 (실행 중) -->
+      <div v-if="simPhase === 'running' && activeOrder" class="sidebar-section">
+        <div class="active-notice">
+          <div class="active-label">배달 중 ({{ currentStepIdx + 1 }}/{{ orderedOrders.length }})</div>
           <div class="active-route">
-            {{ activeOrder.restaurantEmoji }} {{ activeOrder.restaurantName }}
+            <span class="seq-num">{{ currentStepIdx + 1 }}</span>
+            {{ shortAddr(activeOrder.pickupAddr) }}
             <span class="arr">→</span>
-            {{ activeOrder.customerName }}
+            {{ shortAddr(activeOrder.dropoffAddr) }}
           </div>
-          <div class="active-status">{{ activeOrderStatus }}</div>
-        </div>
-
-        <!-- 다음 콜 예약됨 -->
-        <div v-if="nextOrder" class="next-notice">
-          <div class="next-label">다음 콜 예약</div>
-          <div class="next-route">
-            {{ nextOrder.restaurantEmoji }} {{ nextOrder.restaurantName }}
-            <span class="arr">→</span>
-            {{ nextOrder.customerName }}
-          </div>
-        </div>
-
-        <div v-if="started && pendingOrders.length > 0" class="orders-list">
-          <div v-if="mode === 'algo' && recommendation" class="rec-hint">
-            추천 순서: {{ recommendationLabel }}
-          </div>
-          <OrderCard
-            v-for="order in pendingOrders"
-            :key="order.id"
-            :order="order"
-            :isRecommended="mode === 'algo' && recommendation && order.id === recommendation.recommendedId && order.status === 'available'"
-            :isPreview="previewOrder && order.id === previewOrder.id"
-            :isGrabbed="order.status === 'grabbed'"
-            :isNext="order.status === 'next'"
-            :rank="getRank(order.id)"
-            :selectable="order.status === 'available' && !nextOrder"
-            @select="onOrderPreviewed"
-          />
+          <div class="active-status">{{ riderStatusLabel }}</div>
         </div>
       </div>
 
-      <!-- Order preview panel -->
-      <transition name="slide-up">
-        <div v-if="previewOrder" class="preview-panel">
-          <div class="preview-header">
-            <span class="preview-title">주문 상세</span>
-            <div v-if="previewLoading" class="preview-spinner"></div>
-          </div>
+      <!-- 완료 요약 -->
+      <div v-if="simPhase === 'done'" class="sidebar-section">
+        <div class="done-notice">
+          <div class="done-title">✓ 시뮬레이션 완료</div>
+          <div class="done-row"><span>총시간</span><strong>{{ algoResults[selectedAlgo].time.toFixed(1) }}분</strong></div>
+          <div class="done-row"><span>총수익</span><strong>₩{{ algoResults[selectedAlgo].fee.toLocaleString() }}</strong></div>
+          <div class="done-row"><span>지연패널티</span><strong :class="algoResults[selectedAlgo].penalty > 0 ? 'negative' : ''">-₩{{ algoResults[selectedAlgo].penalty.toLocaleString() }}</strong></div>
+          <div class="done-row highlight"><span>순수익</span><strong>₩{{ algoResults[selectedAlgo].net.toLocaleString() }}</strong></div>
+          <div class="done-row"><span>시간당 수익</span><strong>{{ Math.round(algoResults[selectedAlgo].eff) }}원/분</strong></div>
+        </div>
+      </div>
 
-          <div class="preview-route">
-            <div class="preview-stop">
-              <span class="stop-icon restaurant">{{ previewOrder.restaurantEmoji }}</span>
-              <span class="stop-name">{{ previewOrder.restaurantName }}</span>
+      <!-- 주문 목록 (수행 순서대로) -->
+      <div class="sidebar-section orders-section" v-if="algoResults">
+        <div class="section-title">
+          수행 순서
+          <span class="order-count">{{ orderedOrders.length }}건</span>
+        </div>
+        <div class="orders-list">
+          <div
+            v-for="(o, idx) in orderedOrders"
+            :key="o.id"
+            :class="['order-card', simPhase === 'running' && idx === currentStepIdx && 'active', simPhase === 'running' && idx < currentStepIdx && 'done-card', simPhase === 'done' && 'done-card']"
+          >
+            <div class="card-seq">{{ idx + 1 }}</div>
+            <div class="card-body">
+              <div class="card-header">
+                <span class="card-id">주문 {{ o.id }}</span>
+                <span class="card-fee">₩{{ o.fee.toLocaleString() }}</span>
+              </div>
+              <div class="card-route">
+                {{ shortAddr(o.pickupAddr) }}
+                <span class="arr">→</span>
+                {{ shortAddr(o.dropoffAddr) }}
+              </div>
+              <div class="card-meta">
+                <span>대기 {{ o.wait.toFixed(1) }}분</span>
+                <span class="sep">·</span>
+                <span>배달 {{ o.service.toFixed(1) }}분</span>
+                <span class="sep">·</span>
+                <span :class="algoResults[selectedAlgo].steps[idx]?.delay > 0 ? 'delay-warn' : ''">
+                  마감 {{ o.deadline.toFixed(0) }}분
+                </span>
+              </div>
+              <!-- 완료 후 각 주문의 실제 결과 -->
+              <div v-if="simPhase !== 'idle' && algoResults[selectedAlgo].steps[idx]" class="card-result">
+                <span>도착 {{ algoResults[selectedAlgo].steps[idx].arrivalTime.toFixed(1) }}분</span>
+                <span v-if="algoResults[selectedAlgo].steps[idx].delay > 0" class="delay-warn">
+                  지연 {{ algoResults[selectedAlgo].steps[idx].delay.toFixed(1) }}분
+                </span>
+                <span v-else class="on-time">정시</span>
+              </div>
             </div>
-            <div class="preview-line">
-              <span class="route-dot"></span>
-              <span class="route-dash"></span>
-              <span class="route-dist">{{ previewOrder.distance }}km</span>
-              <span class="route-dash"></span>
-              <span class="route-dot"></span>
-            </div>
-            <div class="preview-stop">
-              <span class="stop-icon customer">📍</span>
-              <span class="stop-name">{{ previewOrder.customerName }}</span>
-            </div>
-          </div>
-
-          <div class="preview-stats">
-            <div class="pstat">
-              <span class="pstat-label">배달비</span>
-              <span class="pstat-value fee">₩{{ previewOrder.fee.toLocaleString() }}</span>
-            </div>
-            <div class="pstat">
-              <span class="pstat-label">예상 시간</span>
-              <span class="pstat-value">{{ previewOrder.estimatedMins.toFixed(0) }}분</span>
-            </div>
-            <div class="pstat">
-              <span class="pstat-label">마감</span>
-              <span :class="['pstat-value', previewDeadlineTight && 'tight']">
-                {{ previewOrder.deadlineMins.toFixed(0) }}분
-              </span>
-            </div>
-            <div class="pstat">
-              <span class="pstat-label">효율</span>
-              <span class="pstat-value eff">{{ previewEfficiency }}원/분</span>
-            </div>
-          </div>
-
-          <div v-if="previewDeadlineTight" class="preview-warning">
-            ⚠ 마감 여유가 {{ (previewOrder.deadlineMins - previewOrder.estimatedMins).toFixed(1) }}분으로 짧습니다
-          </div>
-
-          <div class="preview-actions">
-            <button class="btn-cancel" @click="cancelPreview">취소</button>
-            <button class="btn-accept" @click="acceptOrder">
-              {{ phase === 'delivering' ? '다음 콜로 지정' : '주문 수락' }}
-            </button>
           </div>
         </div>
-      </transition>
-
+      </div>
     </aside>
 
+    <!-- 배달 완료 모달 -->
     <ExplanationModal
       :visible="modalVisible"
       :data="modalData"
@@ -174,322 +198,243 @@
 
 <script>
 import MapView from './components/MapView.vue'
-import ModeToggle from './components/ModeToggle.vue'
-import AlgoPanel from './components/AlgoPanel.vue'
-import OrderCard from './components/OrderCard.vue'
 import StatsBar from './components/StatsBar.vue'
 import ExplanationModal from './components/ExplanationModal.vue'
-import { generateOrders } from './lib/orderGen.js'
-import { runAlgorithm, haversine, calcPenalty } from './lib/algorithms.js'
-import { fetchOSRMRoute, interpolateRoute, enrichOrdersWithOSRM } from './lib/routing.js'
-import { RIDER_START } from './lib/locations.js'
+import { SCENARIOS, SCENARIO_KEYS } from './lib/scenarioData.js'
+import { runAllAlgorithms, haversine, LAMBDA } from './lib/algorithms.js'
+import { fetchOSRMRoute, interpolateRoute } from './lib/routing.js'
 
 export default {
   name: 'App',
-  components: { MapView, ModeToggle, AlgoPanel, OrderCard, StatsBar, ExplanationModal },
+  components: { MapView, StatsBar, ExplanationModal },
 
   data() {
+    const scenarioKey = '단거리만'
+    const scenario = SCENARIOS[scenarioKey]
+    const algoResults = runAllAlgorithms(scenario)
     return {
-      mode: 'manual',
-      algorithm: 'astar_full',
-      lambda: 1,
+      SCENARIOS,
+      scenarioKeys: SCENARIO_KEYS,
+      algoKeys: ['dfs', 'greedy', 'astar'],
+      algoLabels: ['DFS', 'Greedy', 'A*'],
+
+      scenarioKey,
+      selectedAlgo: 'astar',
       speed: 30,
 
-      rider: { ...RIDER_START },
+      rider: { lat: scenario.startLat, lng: scenario.startLng },
       riderStatus: 'idle',
 
-      started: false,
-      phase: 'idle',       // 'idle' | 'delivering'
-      pendingOrders: [],   // each order has .status: 'available' | 'grabbed' | 'next'
+      algoResults,
+
+      simPhase: 'idle',   // 'idle' | 'running' | 'done'
+      currentStepIdx: -1,
       activeOrder: null,
-      nextOrder: null,     // pre-selected next delivery (locked)
-      recommendation: null,
-
-      stats: { revenue: 0, penalty: 0, completedCount: 0 },
-      elapsedSecs: 0,
-
       activeLeg1: null,
       activeLeg2: null,
-      previewOrder: null,
-      previewLeg1: null,
-      previewLeg2: null,
-      previewLoading: false,
+
+      stats: { revenue: 0, penalty: 0, completedCount: 0 },
+      totalMins: 0,
 
       modalVisible: false,
       modalData: null,
-
       _modalResolve: null,
       _animTimer: null,
-      _spawnTimer: null,
-      _grabTimer: null,
+      _modalAutoClose: null,
     }
   },
 
-  watch: {
-    algorithm() {
-      this.recomputeRecommendation()
-    },
-    mode(newMode) {
-      if (newMode === 'manual') this.recommendation = null
-      else this.recomputeRecommendation()
-    },
-    async previewOrder(order) {
-      this.previewLeg1 = null
-      this.previewLeg2 = null
-      if (!order) return
-      this.previewLoading = true
-      const from = this.refPos
-      const rPos = { lat: order.restaurantLat, lng: order.restaurantLng }
-      const cPos = { lat: order.customerLat,   lng: order.customerLng   }
-      const [rt1, rt2] = await Promise.all([
-        fetchOSRMRoute(from, rPos),
-        fetchOSRMRoute(rPos, cPos),
-      ])
-      this.previewLeg1 = rt1?.coords ?? [from, rPos]
-      this.previewLeg2 = rt2?.coords ?? [rPos, cPos]
-      this.previewLoading = false
-    },
-  },
-
   computed: {
-    // Reference position for order scoring: destination when delivering, current position when idle
-    refPos() {
-      if (this.phase === 'delivering' && this.activeOrder) {
-        return { lat: this.activeOrder.customerLat, lng: this.activeOrder.customerLng }
+    scenario() {
+      return SCENARIOS[this.scenarioKey]
+    },
+
+    orderedOrders() {
+      if (!this.algoResults) return []
+      const result = this.algoResults[this.selectedAlgo]
+      return result.sequence.map(id => this.scenario.orders.find(o => o.id === id))
+    },
+
+    // MapView에 넘길 형태로 변환된 주문 목록
+    mapOrders() {
+      if (!this.algoResults) return []
+      const result = this.algoResults[this.selectedAlgo]
+      return this.orderedOrders.map((o, idx) => this.toMapOrder(o, idx))
+    },
+
+    sequencePath() {
+      // 시뮬레이션 실행 중엔 계획 경로선 숨김 (활성 경로가 대신 표시)
+      if (this.simPhase === 'running' || !this.algoResults) return []
+      const seq = this.algoResults[this.selectedAlgo].sequence
+      const path = [{ lat: this.scenario.startLat, lng: this.scenario.startLng }]
+      for (const id of seq) {
+        const o = this.scenario.orders.find(o => o.id === id)
+        if (!o) continue
+        path.push({ lat: o.pickupLat,  lng: o.pickupLng })
+        path.push({ lat: o.dropoffLat, lng: o.dropoffLng })
       }
-      return { ...this.rider }
+      return path
     },
-    availableOrders() {
-      return this.pendingOrders.filter(o => o.status === 'available')
+
+    bestAlgo() {
+      if (!this.algoResults) return null
+      const effs = { dfs: this.algoResults.dfs.eff, greedy: this.algoResults.greedy.eff, astar: this.algoResults.astar.eff }
+      return Object.entries(effs).sort((a, b) => b[1] - a[1])[0][0]
     },
-    previewEfficiency() {
-      if (!this.previewOrder) return 0
-      const o = this.previewOrder
-      const penalty = calcPenalty(o.estimatedMins, o.deadlineMins)
-      const net = o.fee - this.lambda * penalty
-      return o.estimatedMins > 0 ? Math.round(net / o.estimatedMins) : 0
-    },
-    previewDeadlineTight() {
-      if (!this.previewOrder) return false
-      return (this.previewOrder.deadlineMins - this.previewOrder.estimatedMins) < 3
-    },
+
     statusLabel() {
-      if (!this.started) return '대기'
+      if (this.simPhase === 'idle') return '대기'
       if (this.riderStatus === 'to_restaurant') return '픽업 이동 중'
       if (this.riderStatus === 'to_customer') return '배달 이동 중'
-      if (this.activeOrder) return '픽업 중'
-      if (this.availableOrders.length > 0) return '주문 선택 대기'
-      return '주문 대기'
+      if (this.simPhase === 'running') return '픽업 중'
+      if (this.simPhase === 'done') return '완료'
+      return '대기'
     },
+
     statusClass() {
       if (this.riderStatus === 'to_restaurant') return 'status-moving'
       if (this.riderStatus === 'to_customer') return 'status-delivering'
       return 'status-idle'
     },
-    activeOrderStatus() {
+
+    riderStatusLabel() {
       if (this.riderStatus === 'to_restaurant') return '가게로 이동 중...'
       if (this.riderStatus === 'to_customer') return '고객에게 배달 중...'
-      return '픽업 중...'
-    },
-    recommendationLabel() {
-      if (!this.recommendation?.sequence) return ''
-      return this.recommendation.sequence.join(' → ')
+      return '픽업 대기 중...'
     },
   },
 
   methods: {
-    getRank(orderId) {
-      if (!this.recommendation?.sequence) return 0
-      const idx = this.recommendation.sequence.indexOf(orderId)
-      return idx >= 0 ? idx + 1 : 0
+    shortAddr(addr) {
+      return addr.replace(/^부산광역시\s*/, '').replace(/^부산\s+/, '')
     },
 
-    toggleSimulation() {
-      if (this.started) {
-        this.stopSimulation()
-      } else {
-        this.startSimulation()
+    // 알고리즘 order → MapView가 기대하는 형식으로 변환
+    toMapOrder(order, seqIdx) {
+      const seq = this.algoResults[this.selectedAlgo].sequence
+      const rank = seqIdx + 1
+      return {
+        ...order,
+        restaurantLat: order.pickupLat,
+        restaurantLng: order.pickupLng,
+        restaurantEmoji: ['①', '②', '③'][seqIdx] ?? '📦',
+        restaurantName: this.shortAddr(order.pickupAddr),
+        customerLat: order.dropoffLat,
+        customerLng: order.dropoffLng,
+        customerName: this.shortAddr(order.dropoffAddr),
+        distance: (haversine({ lat: order.pickupLat, lng: order.pickupLng }, { lat: order.dropoffLat, lng: order.dropoffLng }) / 1000).toFixed(2),
+        estimatedMins: order.service,
+        deadlineMins: order.deadline,
+        status: 'available',
       }
     },
 
-    recomputeRecommendation() {
-      const available = this.pendingOrders.filter(o => o.status === 'available')
-      if (this.mode === 'algo' && available.length > 0) {
-        this.recommendation = runAlgorithm(this.refPos, available, this.algorithm, this.lambda)
-      } else {
-        this.recommendation = null
-      }
+    onScenarioChange() {
+      this.resetSim()
+      this.rider = { lat: this.scenario.startLat, lng: this.scenario.startLng }
+      this.algoResults = runAllAlgorithms(this.scenario)
+      this.$nextTick(() => this.$refs.map?.resetView())
     },
 
-    startSimulation() {
-      this.started = true
-      this.elapsedSecs = 0
-      this.phase = 'idle'
-      this.spawnInitialOrders()
-      this.scheduleNextSpawn()
-      this.scheduleNextGrab()
-    },
-
-    stopSimulation() {
-      this.started = false
+    resetSim() {
       clearTimeout(this._animTimer)
-      clearTimeout(this._spawnTimer)
-      clearTimeout(this._grabTimer)
+      clearTimeout(this._modalAutoClose)
+      this._animTimer = null
+      this._modalAutoClose = null
       if (this._modalResolve) { this._modalResolve(); this._modalResolve = null }
+      this.simPhase = 'idle'
+      this.currentStepIdx = -1
       this.activeOrder = null
-      this.nextOrder = null
-      this.phase = 'idle'
       this.activeLeg1 = null
       this.activeLeg2 = null
-      this.previewOrder = null
-      this.previewLeg1 = null
-      this.previewLeg2 = null
-      this.pendingOrders = []
       this.riderStatus = 'idle'
+      this.stats = { revenue: 0, penalty: 0, completedCount: 0 }
+      this.totalMins = 0
       this.modalVisible = false
+      this.rider = { lat: this.scenario.startLat, lng: this.scenario.startLng }
     },
 
-    async spawnInitialOrders() {
-      const orders = generateOrders(this.rider, 3)
-      const enriched = await enrichOrdersWithOSRM(this.rider, orders)
-      if (!this.started) return
-      enriched.sort((a, b) => a.estimatedMins - b.estimatedMins)
-      this.pendingOrders = enriched.map(o => ({ ...o, status: 'available' }))
-      this.recomputeRecommendation()
-    },
+    async startSim() {
+      this.resetSim()
+      this.simPhase = 'running'
 
-    async spawnOrder() {
-      const refPos = this.refPos
-      const [raw] = generateOrders(refPos, 1)
-      const [enriched] = await enrichOrdersWithOSRM(refPos, [raw])
-      if (!this.started) return
-      this.pendingOrders.push({ ...enriched, status: 'available' })
-      this.recomputeRecommendation()
-    },
+      const result = this.algoResults[this.selectedAlgo]
+      let currentLoc = 'START'
 
-    scheduleNextSpawn() {
-      const delay = 8000 + Math.random() * 10000  // 8–18 seconds
-      this._spawnTimer = setTimeout(async () => {
-        if (!this.started) return
-        const count = Math.random() < 0.35 ? 2 : 1
-        for (let i = 0; i < count; i++) await this.spawnOrder()
-        this.scheduleNextSpawn()
-      }, delay)
-    },
+      for (let i = 0; i < result.sequence.length; i++) {
+        if (this.simPhase !== 'running') break
 
-    scheduleNextGrab() {
-      const delay = 12000 + Math.random() * 13000  // 12–25 seconds
-      this._grabTimer = setTimeout(() => {
-        if (!this.started) return
-        const available = this.pendingOrders.filter(o => o.status === 'available')
-        // Only grab if there's more than 1 available order
-        if (available.length > 1) {
-          const target = available[Math.floor(Math.random() * available.length)]
-          const idx = this.pendingOrders.findIndex(o => o.id === target.id)
-          if (idx !== -1) {
-            this.pendingOrders[idx] = { ...this.pendingOrders[idx], status: 'grabbed' }
-            if (this.previewOrder?.id === target.id) this.cancelPreview()
-            setTimeout(() => {
-              this.pendingOrders = this.pendingOrders.filter(o => o.id !== target.id)
-              this.recomputeRecommendation()
-            }, 2500)
-          }
-        }
-        this.scheduleNextGrab()
-      }, delay)
-    },
+        this.currentStepIdx = i
+        const orderId = result.sequence[i]
+        const order = this.scenario.orders.find(o => o.id === orderId)
+        // MapView가 기대하는 restaurantLat/Lng 형식으로 변환해서 넘김
+        this.activeOrder = this.toMapOrder(order, i)
 
-    onOrderPreviewed(order) {
-      if (order.status !== 'available') return
-      if (this.nextOrder) return
-      this.previewOrder = this.previewOrder?.id === order.id ? null : order
-    },
+        const riderPos  = { ...this.rider }
+        const pickupPos = { lat: order.pickupLat, lng: order.pickupLng }
+        const dropoffPos = { lat: order.dropoffLat, lng: order.dropoffLng }
 
-    cancelPreview() {
-      this.previewOrder = null
-      this.previewLeg1 = null
-      this.previewLeg2 = null
-    },
+        // OSRM 경로 요청 (실패 시 직선)
+        const [rt1, rt2] = await Promise.all([
+          fetchOSRMRoute(riderPos, pickupPos),
+          fetchOSRMRoute(pickupPos, dropoffPos),
+        ])
 
-    acceptOrder() {
-      if (!this.previewOrder) return
-      const order = this.previewOrder
-      this.cancelPreview()
+        const coords1 = rt1?.coords  ?? [riderPos,  pickupPos]
+        const distM1  = rt1?.distanceM ?? haversine(riderPos, pickupPos)
+        const coords2 = rt2?.coords  ?? [pickupPos, dropoffPos]
+        const distM2  = rt2?.distanceM ?? haversine(pickupPos, dropoffPos)
 
-      if (this.phase === 'idle') {
-        this.pendingOrders = this.pendingOrders.filter(o => o.id !== order.id)
-        this.recomputeRecommendation()
-        this.executeDelivery(order)
-      } else {
-        // Lock as next order — other riders can't grab it
-        const idx = this.pendingOrders.findIndex(o => o.id === order.id)
-        if (idx !== -1) {
-          this.pendingOrders[idx] = { ...this.pendingOrders[idx], status: 'next' }
-        }
-        this.nextOrder = order
-        this.recomputeRecommendation()
+        this.activeLeg1 = coords1
+        this.activeLeg2 = coords2
+
+        // 애니메이션: 현재 위치 → 픽업
+        this.riderStatus = 'to_restaurant'
+        await this.animateOnRoute(coords1, distM1)
+        if (this.simPhase !== 'running') break
+
+        // 픽업 대기 (최대 400ms — 시각적 확인용, 실제 대기시간은 알고리즘 결과에 반영)
+        this.riderStatus = 'idle'
+        await this.delay(400)
+        if (this.simPhase !== 'running') break
+
+        // 애니메이션: 픽업 → 전달
+        this.riderStatus = 'to_customer'
+        await this.animateOnRoute(coords2, distM2)
+        if (this.simPhase !== 'running') break
+
+        this.riderStatus = 'idle'
+        this.activeLeg1 = null
+        this.activeLeg2 = null
+
+        // 통계 업데이트 (알고리즘 결과에서 읽음)
+        const step = result.steps[i]
+        const penalty = Math.round(LAMBDA * step.delay)
+        this.stats.revenue += order.fee
+        this.stats.penalty += penalty
+        this.stats.completedCount++
+        this.totalMins = step.arrivalTime
+        currentLoc = order.dropoffAddr
+
+        // 배달 완료 모달
+        await this.showModal(order, step)
+        if (this.simPhase !== 'running') break
+
+        this.activeOrder = null
       }
-    },
 
-    async executeDelivery(order) {
-      this.phase = 'delivering'
-      this.activeOrder = order
-
-      const riderPos      = { ...this.rider }
-      const restaurantPos = { lat: order.restaurantLat, lng: order.restaurantLng }
-      const customerPos   = { lat: order.customerLat,   lng: order.customerLng   }
-
-      const [rt1, rt2] = await Promise.all([
-        fetchOSRMRoute(riderPos,      restaurantPos),
-        fetchOSRMRoute(restaurantPos, customerPos),
-      ])
-
-      const coords1 = rt1?.coords    ?? [riderPos,      restaurantPos]
-      const distM1  = rt1?.distanceM ?? haversine(riderPos, restaurantPos) * 1000
-      const coords2 = rt2?.coords    ?? [restaurantPos, customerPos]
-      const distM2  = rt2?.distanceM ?? haversine(restaurantPos, customerPos) * 1000
-
-      this.activeLeg1 = coords1
-      this.activeLeg2 = coords2
-
-      this.riderStatus = 'to_restaurant'
-      await this.animateOnRoute(coords1, distM1)
-
-      this.riderStatus = 'idle'
-      await this.delay(500 / this.speed)
-
-      this.riderStatus = 'to_customer'
-      await this.animateOnRoute(coords2, distM2)
-
-      this.riderStatus = 'idle'
-      this.activeLeg1 = null
-      this.activeLeg2 = null
-
-      const penalty = calcPenalty(order.estimatedMins, order.deadlineMins)
-      this.stats.revenue += order.fee
-      this.stats.penalty += penalty
-      this.stats.completedCount++
-      this.elapsedSecs += Math.round(order.estimatedMins * 60)
-
-      this.activeOrder = null
-      this.phase = 'idle'
-
-      await this.showModal(order, order.estimatedMins, penalty)
-
-      if (this.nextOrder && this.started) {
-        const next = this.nextOrder
-        this.nextOrder = null
-        this.pendingOrders = this.pendingOrders.filter(o => o.id !== next.id)
-        this.recomputeRecommendation()
-        await this.executeDelivery(next)
+      if (this.simPhase === 'running') {
+        this.simPhase = 'done'
+        this.currentStepIdx = -1
+        this.activeOrder = null
       }
     },
 
     animateOnRoute(coords, distanceM) {
-      const animSec = Math.max(0.8, (distanceM / 1000 / 15) * 3600 / this.speed)
+      // 시각화 애니메이션 속도 (실제 시간과 무관, speed 배속 적용)
+      const animSec = Math.max(0.6, (distanceM / 1000 / 15) * 3600 / this.speed)
       return new Promise(resolve => {
-        let acc = 0
-        let last = null
+        let acc = 0, last = null
         const tick = () => {
           const now = Date.now()
           if (last !== null) acc += (now - last) / 1000
@@ -512,20 +457,30 @@ export default {
       return new Promise(resolve => setTimeout(resolve, Math.max(100, ms)))
     },
 
-    showModal(order, actualMins, penalty) {
+    showModal(order, step) {
       this.modalData = {
-        order,
-        actualMins,
-        penalty,
-        mode: this.mode,
-        algorithm: this.algorithm,
-        recommendation: this.recommendation,
+        order: {
+          ...order,
+          restaurantEmoji: '📦',
+          restaurantName: this.shortAddr(order.pickupAddr),
+          customerName: this.shortAddr(order.dropoffAddr),
+          deadlineMins: order.deadline,
+        },
+        actualMins: step.arrivalTime,
+        penalty: Math.round(LAMBDA * step.delay),
+        algorithm: this.selectedAlgo,
+        mode: 'algo',
       }
       this.modalVisible = true
-      return new Promise(resolve => { this._modalResolve = resolve })
+      return new Promise(resolve => {
+        this._modalResolve = resolve
+        // 2.5초 후 자동 닫기 (사용자가 먼저 닫으면 취소됨)
+        this._modalAutoClose = setTimeout(() => this.onModalClose(), 2500)
+      })
     },
 
     onModalClose() {
+      clearTimeout(this._modalAutoClose)
       this.modalVisible = false
       if (this._modalResolve) {
         const r = this._modalResolve
@@ -533,6 +488,11 @@ export default {
         r()
       }
     },
+  },
+
+  mounted() {
+    // 초기 지도 시점을 시나리오 위치로 설정
+    this.$nextTick(() => this.$refs.map?.resetView())
   },
 }
 </script>
@@ -546,6 +506,7 @@ export default {
   background: white;
 }
 
+/* ── 지도 영역 ─────────────────────────────────────────── */
 .map-area {
   flex: 1;
   position: relative;
@@ -562,7 +523,7 @@ export default {
   font-size: 12px;
   font-weight: 600;
   background: white;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0,0,0,.12);
   pointer-events: none;
 }
 .status-idle { color: #64748b; }
@@ -581,17 +542,14 @@ export default {
   border-radius: 10px;
   font-size: 20px;
   cursor: pointer;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 2px 10px rgba(0,0,0,.15);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #64748b;
-  transition: color 0.15s, box-shadow 0.15s;
+  transition: color .15s, box-shadow .15s;
 }
-.btn-reset-view:hover {
-  color: #2563eb;
-  box-shadow: 0 3px 14px rgba(37, 99, 235, 0.2);
-}
+.btn-reset-view:hover { color: #2563eb; box-shadow: 0 3px 14px rgba(37,99,235,.2); }
 
 .map-stats {
   position: absolute;
@@ -613,7 +571,7 @@ export default {
   background: white;
   padding: 5px 10px;
   border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 2px 8px rgba(0,0,0,.1);
 }
 .speed-label { font-size: 11px; color: #64748b; }
 .speed-control select {
@@ -626,56 +584,21 @@ export default {
   outline: none;
 }
 
-/* Sidebar */
+/* ── 사이드바 ─────────────────────────────────────────── */
 .sidebar {
-  width: 300px;
+  width: 320px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-left: 1px solid #e2e8f0;
   background: white;
-  overflow: hidden;
+  overflow-y: auto;
 }
-
-.sidebar-top {
-  padding: 12px 14px;
-  border-bottom: 1px solid #e2e8f0;
-  flex-shrink: 0;
-}
-.btn-run {
-  width: 100%;
-  padding: 12px 0;
-  border: none;
-  border-radius: 9px;
-  font-size: 15px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.15s, opacity 0.15s;
-  letter-spacing: 0.02em;
-}
-.btn-run.start {
-  background: #2563eb;
-  color: white;
-}
-.btn-run.start:hover { background: #1d4ed8; }
-.btn-run.stop {
-  background: #fee2e2;
-  color: #dc2626;
-}
-.btn-run.stop:hover { background: #fecaca; }
 
 .sidebar-section {
   padding: 12px 14px;
   border-bottom: 1px solid #f1f5f9;
-}
-
-.orders-section {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-bottom: none;
+  flex-shrink: 0;
 }
 
 .section-title {
@@ -683,11 +606,11 @@ export default {
   font-weight: 700;
   color: #94a3b8;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: .05em;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 .order-count {
   background: #f1f5f9;
@@ -697,39 +620,102 @@ export default {
   border-radius: 10px;
 }
 
-.empty-state {
-  text-align: center;
-  padding: 28px 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-}
-.empty-state p {
+/* 시나리오 셀렉트 */
+.scenario-select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 8px;
   font-size: 13px;
-  color: #94a3b8;
-  line-height: 1.6;
-  margin: 0;
+  color: #1e293b;
+  background: white;
+  cursor: pointer;
+  outline: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2394a3b8' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+.scenario-select:disabled { opacity: .6; cursor: default; }
+
+/* 비교 테이블 */
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.compare-table th, .compare-table td {
+  padding: 5px 6px;
+  text-align: center;
+}
+.compare-table th {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  border-bottom: 1.5px solid #e2e8f0;
+  cursor: pointer;
+  transition: color .15s;
+}
+.compare-table th:hover { color: #2563eb; }
+.compare-table th.selected { color: #2563eb; background: #eff6ff; border-radius: 4px 4px 0 0; }
+.compare-table th.best { position: relative; }
+.best-badge {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 9px;
+  background: #fef3c7;
+  color: #92400e;
+  padding: 1px 4px;
+  border-radius: 6px;
+  font-weight: 700;
+}
+.col-label { text-align: left; color: #94a3b8; font-size: 11px; font-weight: 600; }
+.row-label { text-align: left; color: #94a3b8; font-size: 11px; padding-right: 4px; white-space: nowrap; }
+.col-algo.selected { background: #f8faff; font-weight: 600; color: #1e293b; }
+.col-algo.best-eff { color: #2563eb; font-weight: 700; }
+.col-algo.delay-warn { color: #ef4444; }
+.col-algo.negative { color: #ef4444; }
+.row-eff td { font-size: 13px; }
+.compare-table tr:nth-child(even) td { background: #fafafa; }
+.compare-hint {
+  font-size: 10px;
+  color: #cbd5e1;
+  margin: 6px 0 0;
+  text-align: center;
 }
 
-.loading-state {
+/* 시뮬레이션 버튼 */
+.sim-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 0;
-  color: #94a3b8;
-  font-size: 13px;
+  margin-bottom: 8px;
 }
-.spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid #e2e8f0;
-  border-top-color: #2563eb;
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+.algo-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #2563eb;
+  background: #dbeafe;
+  padding: 2px 8px;
+  border-radius: 10px;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
+.btn-run {
+  width: 100%;
+  padding: 11px 0;
+  border: none;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .15s, opacity .15s;
+}
+.btn-run.start { background: #2563eb; color: white; }
+.btn-run.start:hover { background: #1d4ed8; }
+.btn-run.stop  { background: #fee2e2; color: #dc2626; }
+.btn-run.stop:hover  { background: #fecaca; }
+.btn-run:disabled { opacity: .5; cursor: default; }
 
+/* 배달 중 알림 */
 .active-notice {
   background: #f0f9ff;
   border: 1.5px solid #bae6fd;
@@ -739,199 +725,80 @@ export default {
   flex-direction: column;
   gap: 4px;
 }
-.active-label {
+.active-label { font-size: 10px; font-weight: 700; color: #0369a1; text-transform: uppercase; letter-spacing: .04em; }
+.active-route { font-size: 12px; color: #0c4a6e; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.active-status { font-size: 11px; color: #0ea5e9; }
+.seq-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  background: #0369a1;
+  color: white;
+  border-radius: 50%;
   font-size: 10px;
   font-weight: 700;
-  color: #0369a1;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  flex-shrink: 0;
 }
-.active-route {
-  font-size: 12px;
-  color: #0c4a6e;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.arr { color: #7dd3fc; }
-.active-status { font-size: 11px; color: #0ea5e9; }
+.arr { color: #94a3b8; font-size: 10px; }
 
-.next-notice {
+/* 완료 알림 */
+.done-notice {
   background: #f0fdf4;
   border: 1.5px solid #bbf7d0;
   border-radius: 9px;
-  padding: 10px 12px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
-.next-label {
-  font-size: 10px;
-  font-weight: 700;
-  color: #15803d;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.next-route {
-  font-size: 12px;
-  color: #14532d;
+.done-title { font-size: 13px; font-weight: 700; color: #15803d; margin-bottom: 4px; }
+.done-row { display: flex; justify-content: space-between; font-size: 12px; color: #374151; }
+.done-row.highlight { border-top: 1px solid #bbf7d0; padding-top: 6px; margin-top: 2px; font-size: 13px; font-weight: 600; color: #15803d; }
+.done-row strong { font-weight: 700; }
+.done-row .negative { color: #ef4444; }
+
+/* 주문 카드 */
+.orders-section { flex: 1; overflow-y: auto; border-bottom: none; }
+.orders-list { display: flex; flex-direction: column; gap: 6px; }
+
+.order-card {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.rec-hint {
-  font-size: 11px;
-  color: #2563eb;
-  background: #eff6ff;
-  border-radius: 6px;
-  padding: 6px 8px;
-}
-
-.orders-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-/* Preview panel */
-.preview-panel {
-  flex-shrink: 0;
-  border-top: 1px solid #e2e8f0;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 9px;
+  overflow: hidden;
   background: white;
-  padding: 14px 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  transition: border-color .15s, opacity .3s;
 }
-.preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.order-card.active {
+  border-color: #0ea5e9;
+  background: #f0f9ff;
+  box-shadow: 0 0 0 2px rgba(14,165,233,.15);
 }
-.preview-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #1e293b;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.preview-spinner {
-  width: 13px;
-  height: 13px;
-  border: 2px solid #e2e8f0;
-  border-top-color: #2563eb;
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-}
-.preview-route {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.preview-stop {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.stop-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+.order-card.done-card { opacity: .55; }
+
+.card-seq {
+  width: 28px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
-  flex-shrink: 0;
-}
-.stop-icon.restaurant { background: #fff7ed; border: 1.5px solid #fed7aa; }
-.stop-icon.customer   { background: #f0fdf4; border: 1.5px solid #bbf7d0; }
-.stop-name { font-size: 13px; color: #1e293b; font-weight: 500; }
-.preview-line {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding-left: 10px;
-}
-.route-dot {
-  width: 4px; height: 4px;
-  background: #94a3b8;
-  border-radius: 50%;
-}
-.route-dash {
-  flex: 1;
-  height: 1px;
-  background: repeating-linear-gradient(to right, #cbd5e1 0px, #cbd5e1 4px, transparent 4px, transparent 8px);
-}
-.route-dist { font-size: 10px; color: #94a3b8; white-space: nowrap; }
-
-.preview-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.pstat {
-  background: #f8fafc;
-  border-radius: 7px;
-  padding: 7px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.pstat-label { font-size: 10px; color: #94a3b8; }
-.pstat-value { font-size: 13px; font-weight: 600; color: #1e293b; }
-.pstat-value.fee  { color: #1e293b; }
-.pstat-value.eff  { color: #2563eb; }
-.pstat-value.tight { color: #ef4444; }
-
-.preview-warning {
-  font-size: 11px;
-  color: #b45309;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  border-radius: 6px;
-  padding: 6px 9px;
-}
-
-.preview-actions {
-  display: flex;
-  gap: 8px;
-}
-.btn-cancel {
-  flex: 1;
-  padding: 9px 0;
-  background: white;
+  font-size: 13px;
+  font-weight: 700;
+  background: #f1f5f9;
   color: #64748b;
-  border: 1.5px solid #e2e8f0;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.15s;
 }
-.btn-cancel:hover { border-color: #94a3b8; }
-.btn-accept {
-  flex: 2;
-  padding: 9px 0;
-  background: #2563eb;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-.btn-accept:hover { background: #1d4ed8; }
+.order-card.active .card-seq { background: #0ea5e9; color: white; }
 
-/* Slide up transition */
-.slide-up-enter-active, .slide-up-leave-active {
-  transition: all 0.2s ease;
-}
-.slide-up-enter-from, .slide-up-leave-to {
-  opacity: 0;
-  transform: translateY(8px);
-}
+.card-body { flex: 1; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px; }
+.card-header { display: flex; align-items: center; gap: 6px; }
+.card-id { font-size: 11px; color: #94a3b8; }
+.card-fee { margin-left: auto; font-size: 13px; font-weight: 700; color: #1e293b; }
+.card-route { font-size: 12px; color: #374151; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.card-meta { font-size: 11px; color: #94a3b8; display: flex; align-items: center; gap: 4px; }
+.sep { color: #cbd5e1; }
+.delay-warn { color: #ef4444; font-weight: 600; }
+.on-time { color: #16a34a; font-weight: 600; }
+.card-result { font-size: 11px; display: flex; align-items: center; gap: 6px; padding-top: 2px; border-top: 1px dashed #f1f5f9; }
 </style>

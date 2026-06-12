@@ -1,25 +1,8 @@
 <template>
   <div class="stats-bar">
     <div class="stat">
-      <span class="stat-label">누적 배달비</span>
-      <span class="stat-value">₩{{ stats.revenue.toLocaleString() }}</span>
-    </div>
-    <div class="stat-divider"></div>
-    <div class="stat">
-      <span class="stat-label">지연 패널티</span>
-      <span :class="['stat-value', stats.penalty > 0 && 'negative']">
-        ₩{{ stats.penalty.toLocaleString() }}
-      </span>
-    </div>
-    <div class="stat-divider"></div>
-    <div class="stat">
-      <span class="stat-label">순 수익</span>
-      <span class="stat-value primary">₩{{ netRevenue.toLocaleString() }}</span>
-    </div>
-    <div class="stat-divider"></div>
-    <div class="stat">
       <span class="stat-label">완료</span>
-      <span class="stat-value">{{ stats.completedCount }}건</span>
+      <span class="stat-value">{{ stats.completedCount }}<span class="unit">건</span></span>
     </div>
     <div class="stat-divider"></div>
     <div class="stat">
@@ -28,9 +11,14 @@
     </div>
     <div class="stat-divider"></div>
     <div class="stat">
-      <span class="stat-label">시간당 수익</span>
-      <span class="stat-value accent">
-        {{ hourlyRevenue > 0 ? '₩' + hourlyRevenue.toLocaleString() : '-' }}
+      <span class="stat-label">누적 배달비</span>
+      <span class="stat-value">{{ stats.revenue > 0 ? '₩' + stats.revenue.toLocaleString() : '-' }}</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat">
+      <span class="stat-label">순수익</span>
+      <span :class="['stat-value', 'primary', netRevenue < 0 && 'negative']">
+        {{ stats.revenue > 0 ? '₩' + netRevenue.toLocaleString() : '-' }}
       </span>
     </div>
   </div>
@@ -41,22 +29,16 @@ export default {
   name: 'StatsBar',
   props: {
     stats:       { type: Object, required: true },
-    elapsedSecs: { type: Number, default: 0 },
+    elapsedMins: { type: Number, default: 0 },
   },
   computed: {
     netRevenue() {
       return this.stats.revenue - this.stats.penalty
     },
     elapsedDisplay() {
-      const s = this.elapsedSecs
-      if (s === 0) return '-'
-      const m = Math.floor(s / 60)
-      const sec = s % 60
-      return m > 0 ? `${m}분 ${String(sec).padStart(2, '0')}초` : `${sec}초`
-    },
-    hourlyRevenue() {
-      if (this.elapsedSecs < 1) return 0
-      return Math.round(this.netRevenue / (this.elapsedSecs / 3600))
+      const m = this.elapsedMins
+      if (m === 0) return '-'
+      return `${m.toFixed(1)}분`
     },
   },
 }
@@ -81,7 +63,7 @@ export default {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 12px 18px;
+  padding: 12px 20px;
 }
 .stat-label {
   font-size: 10px;
@@ -95,9 +77,9 @@ export default {
   color: #1e293b;
   white-space: nowrap;
 }
-.stat-value.negative { color: #ef4444; }
+.unit { font-size: 11px; font-weight: 500; color: #64748b; margin-left: 1px; }
 .stat-value.primary  { color: #2563eb; }
-.stat-value.accent   { color: #7c3aed; }
+.stat-value.negative { color: #ef4444; }
 .stat-divider {
   width: 1px;
   background: rgba(0, 0, 0, 0.08);
