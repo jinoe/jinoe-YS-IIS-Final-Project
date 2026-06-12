@@ -29,8 +29,8 @@ export default {
     return {
       options: [
         { value: 'dfs', label: 'DFS', desc: '깊이우선 탐색 (첫 번째 경로)' },
-        { value: 'astar_profit', label: 'A* (수익)', desc: '시간 대비 배달비 최적화' },
-        { value: 'astar_full', label: 'A* (수익+패널티)', desc: '지연 패널티 반영 최적화' },
+        { value: 'astar_profit', label: 'Greedy Search', desc: '시간 대비 배달비 최적화' },
+        { value: 'astar_full', label: 'A*', desc: '지연 패널티 반영 최적화' },
       ],
     }
   },

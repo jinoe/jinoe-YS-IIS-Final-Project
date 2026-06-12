@@ -81,8 +81,8 @@
 <script>
 const ALGO_LABELS = {
   dfs: 'DFS',
-  astar_profit: 'A* (수익)',
-  astar_full: 'A* (수익+패널티)',
+  astar_profit: 'Greedy Search',
+  astar_full: 'A*',
 }
 
 const ALGO_REASONS = {
